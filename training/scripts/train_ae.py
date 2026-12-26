@@ -249,6 +249,14 @@ def main():
     step0 = 0
     if cfg.resume:
         ck = torch.load(cfg.resume, map_location=device, weights_only=False)
+        # These change which parameters exist / are optimized, so optimizer state cannot carry over.
+        for name, old_default in (("freeze_encoder", False), ("decoder_head", "frame")):
+            saved = ck.get("cfg", {}).get(name, old_default)
+            if saved != getattr(cfg, name):
+                raise SystemExit(
+                    f"[error] --resume: checkpoint has {name}={saved!r} but this run has "
+                    f"{name}={getattr(cfg, name)!r}. Use the same setting, or start a new run "
+                    f"from these weights with --init_ckpt.")
         ae.load_state_dict(ck["ae"]);        D.load_state_dict(ck["D"])
         opt_g.load_state_dict(ck["opt_g"]);  opt_d.load_state_dict(ck["opt_d"])
         step0 = ck["step"]
