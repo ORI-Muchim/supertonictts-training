@@ -19,14 +19,19 @@ import soundfile as sf
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from training.models.ae import SpeechAutoencoder
+from training.models.ae import SpeechAutoencoder, ae_head_kwargs
 from training.data.kss import KSSFullUtteranceDataset, DEFAULT_INDEX
 
 
 @torch.no_grad()
-def synth_one(wav: torch.Tensor, ae: SpeechAutoencoder, device):
+def synth_one(wav: torch.Tensor, ae: SpeechAutoencoder, device, edge_pad_frames: int = 0):
     wav = wav.to(device).unsqueeze(0)            # [1, T]
-    wav_hat, _z = ae(wav)                        # [1, T_hat]
+    # Same silence padding as training (--edge_pad_frames), trimmed off again below.
+    pad = edge_pad_frames * ae.hop_length
+    T = wav.shape[1]
+    wav_hat, _z = ae(torch.nn.functional.pad(wav, (pad, pad)))   # [1, T_hat]
+    if pad > 0:
+        wav_hat = wav_hat[:, pad:pad + T]
     return wav_hat.squeeze(0).cpu().numpy()
 
 
@@ -60,6 +65,7 @@ def main():
         enable_encoder_stem_bn=saved_cfg.get("enable_encoder_stem_bn", True),
         enable_encoder_out_ln=saved_cfg.get("enable_encoder_out_ln", True),
         enable_decoder_stem_bn=saved_cfg.get("enable_decoder_stem_bn", True),
+        **ae_head_kwargs(ck["ae"]),
     )
     print(f"[info] ckpt cfg: {arch_kwargs}")
     ae = SpeechAutoencoder(**arch_kwargs).to(device)
@@ -79,7 +85,7 @@ def main():
         wav = item["wav"]
         path_rel = item["path"].replace("/", "_").replace("\\", "_")
         dur = item["duration"]
-        wav_hat = synth_one(wav, ae, device)
+        wav_hat = synth_one(wav, ae, device, saved_cfg.get("edge_pad_frames", 0))
 
         T_real = wav.shape[0]; T_fake = wav_hat.shape[0]
         if T_fake >= T_real:

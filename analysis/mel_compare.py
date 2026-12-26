@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "analysis"))
 
-from training.models.ae_decoder import AEDecoder
+from training.models.ae_decoder import load_decoder_from_ae_ckpt
 
 SR = 44100
 N_FFT = 2048
@@ -71,11 +71,8 @@ def main():
     # -- 2) AE-only: cache → AEDecoder --
     cache = ROOT / "training" / "runs" / "ae_paper_audit_crop1s_mean" / "cache"
     z_ae = torch.load(cache / "latents" / "0000000.pt", weights_only=False).float().to(device)  # [24, T]
-    ae_ck = torch.load(ROOT / "training" / "runs" / "ae_paper_audit_crop1s_mean" / "ckpt_step01500000.pt",
-                       map_location=device, weights_only=False)
-    dec = AEDecoder().to(device)
-    dec_sd = {k.replace("decoder.", "", 1): v for k, v in ae_ck["ae"].items() if k.startswith("decoder.")}
-    dec.load_state_dict(dec_sd, strict=False); dec.eval()
+    ae_ckpt = ROOT / "training" / "runs" / "ae_paper_audit_crop1s_mean" / "ckpt_step01500000.pt"
+    dec = load_decoder_from_ae_ckpt(ae_ckpt, device)
     with torch.no_grad():
         ae_wav = dec(z_ae.unsqueeze(0)).squeeze(0).cpu().numpy().astype(np.float32)
     # match real length

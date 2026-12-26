@@ -10,6 +10,10 @@ KSS-adapted (RTX 3090 × 1, 12.86 h single-speaker Korean):
 Run:
   python -m training.scripts.train_ae --smoke          # 500-step smoke test
   python -m training.scripts.train_ae --steps 300000   # real run
+
+Optional, NOT in the paper (GitHub issue #2; all off by default):
+  --decoder_head istft --w_phase 100 --edge_pad_frames 32 --no_gan
+  --init_ckpt CKPT --freeze_encoder    # retrain only the decoder; latents stay valid
 """
 from __future__ import annotations
 import os, sys, json, argparse, time
@@ -27,10 +31,13 @@ sys.path.insert(0, str(ROOT))
 from training.models.ae import SpeechAutoencoder
 from training.models.discriminators import AEDiscriminator
 from training.losses.ae_losses import (
-    MultiResolutionMelLoss, generator_adv_loss,
+    MultiResolutionMelLoss, MultiResolutionPhaseLoss, generator_adv_loss,
     discriminator_adv_loss, feature_matching_loss,
 )
 from training.data.kss import KSSDataset, DEFAULT_INDEX
+
+
+HOP_LENGTH = 512
 
 
 @dataclass
@@ -82,10 +89,21 @@ class AEConfig:
     enable_encoder_out_ln:  bool = True   # paper A.1.1 final linear→LN on 24-dim
     enable_decoder_stem_bn: bool = True   # paper A.1.2 stem→BN
     lrecon_reduction: str = "mean"        # paper does not state sum vs mean over resolutions
+    # Frame-periodic artifact options (NOT in paper; GitHub issue #2). Defaults = off.
+    decoder_head: str = "frame"           # "istft" = overlap-add head (not shipped-vocoder compatible)
+    istft_n_fft: int = 2048
+    w_phase: float = 0.0                  # issue #2 used 100
+    phase_ip_weight: float = 1.0          # 0 drops the absolute-phase term
+    edge_pad_frames: int = 0              # silence added to both utterance ends; issue #2 used 32
+    no_gan: bool = False                  # reconstruction losses only; D is never run
+    # Decoder-only training: start from an existing AE and keep its encoder (= latents) fixed.
+    init_ckpt: str | None = None
+    freeze_encoder: bool = False
 
 
 def make_loaders(cfg: AEConfig):
-    ds = KSSDataset(cfg.index_path, crop_seconds=cfg.crop_seconds, sample_rate=cfg.sample_rate)
+    ds = KSSDataset(cfg.index_path, crop_seconds=cfg.crop_seconds, sample_rate=cfg.sample_rate,
+                    edge_pad_samples=cfg.edge_pad_frames * HOP_LENGTH)
     dl = DataLoader(
         ds, batch_size=cfg.batch_size, shuffle=True,
         num_workers=cfg.num_workers, drop_last=True, pin_memory=True,
@@ -122,6 +140,22 @@ def main():
                     help="ablation: override encoder pad mode (paper=symmetric)")
     ap.add_argument("--lrecon_reduction", type=str, default=None, choices=["mean", "sum"],
                     help="multi-resolution mel reduction; paper does not specify sum vs mean")
+    ap.add_argument("--decoder_head", type=str, default=None, choices=["frame", "istft"],
+                    help="frame = paper / shipped head; istft = overlap-add head (issue #2)")
+    ap.add_argument("--istft_n_fft", type=int, default=None, help="n_fft of the istft head (default 2048)")
+    ap.add_argument("--w_phase", type=float, default=None,
+                    help="anti-wrapping phase loss weight (default 0 = off; issue #2 used 100)")
+    ap.add_argument("--phase_ip_weight", type=float, default=None,
+                    help="weight of the absolute-phase term inside the phase loss (default 1; 0 drops it)")
+    ap.add_argument("--edge_pad_frames", type=int, default=None,
+                    help="silent frames added to both utterance ends before cropping (default 0; issue #2 used 32)")
+    ap.add_argument("--no_gan", action="store_true", help="train with reconstruction losses only")
+    ap.add_argument("--init_ckpt", type=str, default=None,
+                    help="initialize AE weights from this checkpoint and start at step 0; "
+                         "decoder output-head weights are skipped if --decoder_head differs")
+    ap.add_argument("--freeze_encoder", action="store_true",
+                    help="train the decoder only, so cached latents / TTL / DP stay valid "
+                         "(needs --init_ckpt or --resume)")
     ap.add_argument("--device", type=str, default="cuda" if torch.cuda.is_available() else "cpu")
     args = ap.parse_args()
 
@@ -145,6 +179,16 @@ def main():
     if args.no_decoder_stem_bn:         cfg.enable_decoder_stem_bn = False
     if args.encoder_pad_mode is not None: cfg.encoder_pad_mode = args.encoder_pad_mode
     if args.lrecon_reduction is not None: cfg.lrecon_reduction = args.lrecon_reduction
+    for name in ("decoder_head", "istft_n_fft", "w_phase", "phase_ip_weight",
+                 "edge_pad_frames", "init_ckpt"):
+        if getattr(args, name) is not None:
+            setattr(cfg, name, getattr(args, name))
+    cfg.no_gan = args.no_gan
+    cfg.freeze_encoder = args.freeze_encoder
+    if cfg.freeze_encoder and not (cfg.init_ckpt or cfg.resume):
+        ap.error("--freeze_encoder needs --init_ckpt or --resume (otherwise the encoder is random)")
+    if cfg.init_ckpt and cfg.resume:
+        ap.error("--init_ckpt and --resume are mutually exclusive")
     if args.smoke:
         cfg.steps = 500
         cfg.batch_size = 4
@@ -174,7 +218,13 @@ def main():
         enable_encoder_stem_bn=cfg.enable_encoder_stem_bn,
         enable_encoder_out_ln=cfg.enable_encoder_out_ln,
         enable_decoder_stem_bn=cfg.enable_decoder_stem_bn,
+        decoder_head=cfg.decoder_head,
+        istft_n_fft=cfg.istft_n_fft,
     ).to(device)
+    if cfg.init_ckpt:
+        _init_from_ckpt(ae, cfg.init_ckpt, device)
+    if cfg.freeze_encoder:
+        ae.encoder.requires_grad_(False)
     D  = AEDiscriminator().to(device)
     print(f"[info] spec_mode={cfg.spec_mode}  encoder.idim={ae.spec.feature_dim}")
     n_g = sum(p.numel() for p in ae.parameters())
@@ -183,9 +233,11 @@ def main():
 
     # --- losses ---
     mel_loss = MultiResolutionMelLoss(sample_rate=cfg.sample_rate, reduction=cfg.lrecon_reduction).to(device)
+    phase_loss = (MultiResolutionPhaseLoss(ip_weight=cfg.phase_ip_weight).to(device)
+                  if cfg.w_phase > 0 else None)
 
     # --- optim ---
-    opt_g = torch.optim.AdamW(ae.parameters(),
+    opt_g = torch.optim.AdamW([p for p in ae.parameters() if p.requires_grad],
                               lr=cfg.lr,   betas=(cfg.beta1, cfg.beta2), weight_decay=cfg.weight_decay)
     opt_d = torch.optim.AdamW(D.parameters(),
                               lr=cfg.lr_d, betas=(cfg.beta1, cfg.beta2), weight_decay=cfg.weight_decay)
@@ -214,6 +266,8 @@ def main():
 
     # --- train ---
     ae.train(); D.train()
+    if cfg.freeze_encoder:
+        ae.encoder.eval()   # keep BatchNorm statistics fixed too, not just the weights
     t_start = time.time()
     for step in range(step0 + 1, cfg.steps + 1):
         wav = next(data_iter).to(device, non_blocking=True)   # [B, T_crop]
@@ -235,8 +289,9 @@ def main():
         wav_adv, wav_hat_adv = _aligned_random_crop_pair(wav, wav_hat, adv_crop_samples)
 
         # ===== Discriminator step =====
+        use_gan = not cfg.no_gan and step > cfg.warmup_d_steps
         L_R1 = torch.tensor(0.0, device=device)
-        if step > cfg.warmup_d_steps:
+        if use_gan:
             # R1 path: real input gets gradient enabled so we can backprop through D(real)
             apply_r1 = cfg.r1_gamma > 0 and (step % cfg.r1_every == 0)
             if apply_r1:
@@ -267,7 +322,8 @@ def main():
 
         # ===== Generator step =====
         L_mel = mel_loss(wav_hat, wav)
-        if step > cfg.warmup_d_steps:
+        L_phase = phase_loss(wav_hat, wav) if phase_loss is not None else torch.tensor(0.0, device=device)
+        if use_gan:
             fake_logits_g, fake_feats = D(wav_hat_adv)
             _,             real_feats = D(wav_adv)
             L_adv = generator_adv_loss(fake_logits_g)
@@ -276,7 +332,8 @@ def main():
             L_adv = torch.tensor(0.0, device=device)
             L_fm  = torch.tensor(0.0, device=device)
 
-        L_G = cfg.w_mel * L_mel + cfg.w_adv * L_adv + cfg.w_fm * L_fm
+        L_G = (cfg.w_mel * L_mel + cfg.w_adv * L_adv + cfg.w_fm * L_fm
+               + cfg.w_phase * L_phase)
         opt_g.zero_grad(set_to_none=True)
         L_G.backward()
         g_grad_norm = _maybe_clip_grad_norm_(ae.parameters(), cfg.grad_clip)
@@ -292,12 +349,16 @@ def main():
                 f"fm={L_fm.item():.4f}  L_D={L_D.item():.4f}  R1={L_R1.item():.4f}  "
                 f"gn={g_grad_norm:.2f}  |  {sps:.2f} step/s"
             )
+            if phase_loss is not None:
+                msg += f"  phase={L_phase.item():.4f}"
             print(msg, flush=True)
             if tb is not None:
                 tb.add_scalar("G/total", L_G.item(), step)
                 tb.add_scalar("G/mel",   L_mel.item(), step)
                 tb.add_scalar("G/adv",   L_adv.item(), step)
                 tb.add_scalar("G/fm",    L_fm.item(), step)
+                if phase_loss is not None:
+                    tb.add_scalar("G/phase", L_phase.item(), step)
                 tb.add_scalar("D/total", L_D.item(), step)
                 tb.add_scalar("D/R1",    L_R1.item(), step)
                 tb.add_scalar("grad/G_norm", g_grad_norm.item(), step)
@@ -325,6 +386,21 @@ def main():
             print(f"[ckpt] saved {ck_path}")
 
     print(f"[done] total time: {(time.time()-t_start)/60:.1f} min")
+
+
+def _init_from_ckpt(ae: SpeechAutoencoder, path: str, device: torch.device) -> None:
+    """Load AE weights, allowing only the decoder output head to differ."""
+    state = torch.load(path, map_location=device, weights_only=False)["ae"]
+    own = ae.state_dict()
+    head = ("decoder.head_", "decoder.istft_head.")
+    skipped = [k for k, v in state.items()
+               if k.startswith(head) and (k not in own or own[k].shape != v.shape)]
+    res = ae.load_state_dict({k: v for k, v in state.items() if k not in skipped}, strict=False)
+    bad = [k for k in res.missing_keys if not k.startswith(head)] + list(res.unexpected_keys)
+    if bad:
+        raise RuntimeError(f"{path} does not match this architecture outside the output head: {bad[:5]}")
+    print(f"[info] initialized AE from {path}"
+          + (f"; output head starts from scratch: {res.missing_keys}" if res.missing_keys else ""))
 
 
 def _inf_loader(dl):

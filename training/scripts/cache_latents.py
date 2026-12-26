@@ -29,7 +29,7 @@ from torch.utils.data import DataLoader
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from training.models.ae import SpeechAutoencoder
+from training.models.ae import SpeechAutoencoder, ae_head_kwargs
 from training.data.kss import KSSFullUtteranceDataset, DEFAULT_INDEX
 
 
@@ -60,7 +60,7 @@ def main():
     #   (b) train_ae_ft.py saves {"encoder": AEEncoder_state_dict, ...}  (decoder was frozen/shipped)
     print(f"[info] loading AE from {args.ckpt}")
     ck = torch.load(args.ckpt, map_location=device, weights_only=False)
-    ae = SpeechAutoencoder().to(device)
+    ae = SpeechAutoencoder(**ae_head_kwargs(ck.get("ae", {}))).to(device)
     if "ae" in ck:
         ae.load_state_dict(ck["ae"])
     elif "encoder" in ck:

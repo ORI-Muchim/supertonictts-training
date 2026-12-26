@@ -5,7 +5,13 @@ import torch.nn as nn
 
 from ..data.spectrogram import SpecProcessor
 from .ae_encoder import AEEncoder
-from .ae_decoder import AEDecoder
+from .ae_decoder import AEDecoder, decoder_arch_from_state
+
+
+def ae_head_kwargs(ae_state: dict) -> dict:
+    """Decoder-head kwargs for SpeechAutoencoder, read from `ckpt["ae"]`."""
+    arch = decoder_arch_from_state(ae_state)
+    return dict(decoder_head=arch["head"], istft_n_fft=arch.get("istft_n_fft", 2048))
 
 
 class SpeechAutoencoder(nn.Module):
@@ -32,6 +38,8 @@ class SpeechAutoencoder(nn.Module):
         enable_encoder_stem_bn: bool = True,
         enable_encoder_out_ln: bool = True,
         enable_decoder_stem_bn: bool = True,
+        decoder_head: str = "frame",           # "frame" = paper; "istft" = overlap-add (issue #2)
+        istft_n_fft: int = 2048,
     ):
         super().__init__()
         self.sample_rate = sample_rate
@@ -57,6 +65,8 @@ class SpeechAutoencoder(nn.Module):
             head_out=hop_length,
             pad_mode=decoder_pad_mode,
             enable_stem_bn=enable_decoder_stem_bn,
+            head=decoder_head,
+            istft_n_fft=istft_n_fft,
         )
 
     def encode(self, wav: torch.Tensor) -> torch.Tensor:

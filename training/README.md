@@ -127,6 +127,36 @@ python -m training.scripts.cache_latents `
   --out_dir training/runs/ae_paper_audit_crop1s_mean/cache
 ```
 
+### Optional: frame-periodic artifact options (issue #2)
+
+**Untested at scale.** The completed KSS run did not use these, and no full
+training run has been done with them in this repo. They follow
+[issue #2](https://github.com/ORI-Muchim/supertonictts-training/issues/2), whose
+experiments were run on a Vocos testbed at 24 kHz. All are off by default.
+
+| Flag | Effect |
+|---|---|
+| `--decoder_head istft` | Overlap-add iSTFT head instead of the frame-wise head. Not weight-compatible with the shipped `vocoder.onnx`; adds ~17 ms lookahead. |
+| `--w_phase 100` | Multi-resolution anti-wrapping phase loss. `--phase_ip_weight 0` drops its absolute-phase term. |
+| `--edge_pad_frames 32` | Silence at both utterance ends before random cropping. |
+| `--no_gan` | Reconstruction losses only. |
+| `--init_ckpt CKPT --freeze_encoder` | Retrain only the decoder. The encoder is unchanged, so the latent cache, TTL and DP stay valid. |
+
+Decoder-only retraining from the completed AE:
+
+```powershell
+python -m training.scripts.train_ae `
+  --init_ckpt training/runs/ae_paper_audit_crop1s_mean/ckpt_step01500000.pt `
+  --freeze_encoder `
+  --decoder_head istft --w_phase 100 --edge_pad_frames 32 --no_gan `
+  --steps 50000 `
+  --out_dir training/runs/ae_istft_phase
+```
+
+Use `--decoder_head frame` for the same run with the original head. The scripts
+that load an AE checkpoint detect the head from its weights. To measure the
+artifact: `python analysis/frame_periodicity.py "docs/samples/*.wav"`.
+
 ## Stage 2: TTL
 
 Completed checkpoint:

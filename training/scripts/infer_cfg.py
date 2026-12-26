@@ -31,7 +31,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "analysis"))
 sys.path.insert(0, str(ROOT / "py"))
 
-from training.models.ae_decoder import AEDecoder
+from training.models.ae_decoder import load_decoder_from_ae_ckpt
 from training.models.vector_field_cfg import load_cfg_from_ttl_checkpoint
 from helper import UnicodeProcessor                        # type: ignore
 from torch_text_encoder import TextEncoder                  # type: ignore
@@ -55,13 +55,7 @@ def _load_voice_style(path: str):
 
 def _load_decoder(ae_ckpt: str, stats_path: str, device: torch.device):
     """Build pure AEDecoder + latent_mean/std from AE ckpt + stats."""
-    dec = AEDecoder().to(device)
-    ae_sd = torch.load(ae_ckpt, map_location=device, weights_only=False)["ae"]
-    dec_sd = {k.replace("decoder.", "", 1): v for k, v in ae_sd.items() if k.startswith("decoder.")}
-    missing, unexpected = dec.load_state_dict(dec_sd, strict=False)
-    if missing or unexpected:
-        print(f"[warn] decoder load: missing={missing[:2]}  unexpected={unexpected[:2]}")
-    dec.eval()
+    dec = load_decoder_from_ae_ckpt(ae_ckpt, device)
     s = torch.load(stats_path, map_location=device, weights_only=False)
     return dec, s["mean"].to(device), s["std"].to(device)
 

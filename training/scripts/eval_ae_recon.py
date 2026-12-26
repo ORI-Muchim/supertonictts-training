@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT))
 
 from training.data.kss import DEFAULT_INDEX, KSSDataset
 from training.losses.ae_losses import MultiResolutionMelLoss
-from training.models.ae import SpeechAutoencoder
+from training.models.ae import SpeechAutoencoder, ae_head_kwargs
 
 
 def infer_arch_kwargs(ck: dict) -> dict:
@@ -47,6 +47,7 @@ def infer_arch_kwargs(ck: dict) -> dict:
             "enable_decoder_stem_bn",
             any(k.startswith("decoder.stem_norm.") for k in state),
         ),
+        **ae_head_kwargs(state),
     )
 
 
