@@ -11,6 +11,10 @@ Supertone.
 [ori-muchim.github.io/supertonictts-training](https://ori-muchim.github.io/supertonictts-training/)
 (after enabling GitHub Pages from `/docs`).
 
+> **Known issue:** the demo audio has a frame-periodic (metallic) artifact.
+> Untested opt-in fixes are described in
+> [training/README.md](training/README.md#optional-frame-periodic-artifact-options-issue-2).
+
 ## Current Local Status
 
 As of 2026-05-13, this workspace has completed a KSS single-speaker
