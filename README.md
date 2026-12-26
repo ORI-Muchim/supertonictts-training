@@ -8,7 +8,7 @@ redistributed here. The original model, paper, and released assets belong to
 Supertone.
 
 🎧 **Audio samples + A/B comparison vs released model:**
-[ori-muchim.github.io/supertonic-training](https://ori-muchim.github.io/supertonic-training/)
+[ori-muchim.github.io/supertonic-training](https://ori-muchim.github.io/supertonictts-training/)
 (after enabling GitHub Pages from `/docs`).
 
 ## Current Local Status
