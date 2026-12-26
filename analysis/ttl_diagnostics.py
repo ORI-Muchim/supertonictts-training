@@ -25,7 +25,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "analysis"))
 sys.path.insert(0, str(ROOT / "py"))
 
-from training.models.ae_decoder import AEDecoder
+from training.models.ae_decoder import load_decoder_from_ae_ckpt
 from training.models.style_encoder import StyleEncoderTTLPaper
 from training.data.ttl_dataset import (
     prepare_ttl_latent, invert_ttl_latent, TTL_NORMALIZER_SCALE,
@@ -57,10 +57,7 @@ def main():
     ttl_ckpt = ROOT / "training" / "runs" / "ttl_paper_700k_paperfix2" / "ckpt_step00700000.pt"
 
     # -- decoder + stats --
-    ae_ck = torch.load(str(ae_ckpt), map_location=device, weights_only=False)
-    dec = AEDecoder().to(device)
-    dec_sd = {k.replace("decoder.", "", 1): v for k, v in ae_ck["ae"].items() if k.startswith("decoder.")}
-    dec.load_state_dict(dec_sd, strict=False); dec.eval()
+    dec = load_decoder_from_ae_ckpt(ae_ckpt, device)
     stats = torch.load(cache / "stats.pt", weights_only=False)
     mean = stats["mean"].float().to(device); std = stats["std"].float().to(device)
 

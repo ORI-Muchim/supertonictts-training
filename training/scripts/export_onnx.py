@@ -38,7 +38,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "analysis"))
 
-from training.models.ae_decoder import AEDecoder
+from training.models.ae_decoder import AEDecoder, load_decoder_from_ae_ckpt
 from training.models.vector_field_cfg import VectorFieldCFG, load_cfg_from_ttl_checkpoint
 # Verified inference modules from analysis/
 from torch_text_encoder import TextEncoder                       # type: ignore
@@ -103,16 +103,8 @@ def export_vocoder(
 ):
     print(f"[vocoder] building...")
     # AE decoder only (from the AE checkpoint)
-    # Our SpeechAutoencoder stores decoder as `.decoder`. Load full state then extract.
-    # But AE checkpoint saves under key 'ae' = SpeechAutoencoder.state_dict().
-    ae_sd = _load_state(ae_ckpt, "ae", device)
-    dec = AEDecoder().to(device)
-    # Keys in ae_sd start with "decoder." — strip that prefix
-    dec_sd = {k.replace("decoder.", "", 1): v for k, v in ae_sd.items() if k.startswith("decoder.")}
-    missing, unexpected = dec.load_state_dict(dec_sd, strict=False)
-    if missing or unexpected:
-        print(f"  warn: missing={missing[:3]}... unexpected={unexpected[:3]}...")
-    dec.eval()
+    dec = load_decoder_from_ae_ckpt(ae_ckpt, device)
+    print(f"  decoder head: {dec.head}")
 
     s = torch.load(str(stats), map_location=device, weights_only=False)
     mean, std = s["mean"], s["std"]

@@ -143,6 +143,10 @@ class KSSDataset(Dataset):
 
     Returns a tensor `wav [crop_samples]` per __getitem__.
     Mono: computed as mean of 2 channels (KSS is near-identical L/R).
+
+    `edge_pad_samples` adds that much silence on both sides before cropping.
+    Without it, the first / last samples of an utterance fall inside far fewer
+    random crops than the middle does.
     """
     def __init__(
         self,
@@ -151,6 +155,7 @@ class KSSDataset(Dataset):
         sample_rate: int = SAMPLE_RATE,
         return_text: bool = False,
         seed: int | None = None,
+        edge_pad_samples: int = 0,
     ):
         index_path = Path(index_path)
         with open(index_path, "r", encoding="utf-8") as f:
@@ -162,6 +167,7 @@ class KSSDataset(Dataset):
         self.entries = idx["entries"]
         self.crop_samples = int(round(crop_seconds * sample_rate))
         self.return_text = return_text
+        self.edge_pad_samples = int(edge_pad_samples)
         self._seed = seed   # None → use torch generator via default random_state below
 
     def __len__(self):
@@ -176,6 +182,8 @@ class KSSDataset(Dataset):
     def __getitem__(self, i: int):
         entry = self.entries[i]
         wav = self._load_wav(entry["path"])
+        if self.edge_pad_samples > 0:
+            wav = np.pad(wav, self.edge_pad_samples, mode="constant")
         # Use numpy's default RNG (worker-safe via torch.utils.data.get_worker_info).
         if len(wav) >= self.crop_samples:
             max_start = len(wav) - self.crop_samples

@@ -43,7 +43,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "analysis"))
 sys.path.insert(0, str(ROOT / "py"))
 
-from training.models.ae_decoder import AEDecoder
+from training.models.ae_decoder import AEDecoder, load_decoder_from_ae_ckpt
 from training.models.style_encoder import StyleEncoderTTLPaper, StyleEncoderDPPaper
 from training.data.ttl_dataset import invert_ttl_latent, TTL_NORMALIZER_SCALE
 from helper import UnicodeProcessor                          # type: ignore
@@ -56,17 +56,6 @@ SAMPLE_RATE = 44100
 HOP = 512
 KC = 6
 LDIM = 24
-
-
-def _load_decoder(ae_ckpt: str, device: torch.device) -> AEDecoder:
-    dec = AEDecoder().to(device)
-    ae_sd = torch.load(ae_ckpt, map_location=device, weights_only=False)["ae"]
-    dec_sd = {k.replace("decoder.", "", 1): v for k, v in ae_sd.items() if k.startswith("decoder.")}
-    missing, unexpected = dec.load_state_dict(dec_sd, strict=False)
-    if missing or unexpected:
-        print(f"[warn] decoder load: missing={missing[:2]} unexpected={unexpected[:2]}")
-    dec.eval()
-    return dec
 
 
 def _build_dp_models(dp_ckpt: str, device: torch.device):
@@ -217,7 +206,7 @@ def main():
     print(f"[info] device={device}")
 
     text_processor = UnicodeProcessor(args.unicode_indexer)
-    decoder = _load_decoder(args.ae_ckpt, device)
+    decoder = load_decoder_from_ae_ckpt(args.ae_ckpt, device)
     te, se, vf, uncond_text, uncond_style = _build_paper_models(args.ttl_ckpt, device)
     z_ae_ref, mean, std, ref_meta = _load_ref_latent(Path(args.cache_dir), args.ref_idx, device)
 
